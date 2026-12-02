@@ -44,11 +44,7 @@ struct Repository: Identifiable, Codable, Sendable {
             .appendingPathComponent(repositoryName, isDirectory: true)
         return url.standardizedFileURL.path != primaryURL.standardizedFileURL.path
     }
-    var displayName: String { githubID != nil && repositoryName != name ? repositoryName : (isWorktree ? repositoryName : name) }
-    var worktreeDetail: String? {
-        guard isWorktree else { return nil }
-        return name.caseInsensitiveCompare(repositoryName) == .orderedSame ? "Worktree" : "Worktree · " + name
-    }
+    var displayName: String { githubID != nil ? repositoryName : name }
 }
 
 enum Discovery {
@@ -147,7 +143,6 @@ enum Discovery {
     static func deduplicatedLocal(_ repositories: [Repository], root: URL) -> [Repository] {
         var seenPaths = Set<String>()
         var primaryByRepository = [String: Repository]()
-        var worktrees: [Repository] = []
 
         func expectedPath(for repository: Repository) -> String {
             root.appendingPathComponent(repository.owner, isDirectory: true)
@@ -163,12 +158,9 @@ enum Discovery {
         }
 
         for repository in repositories {
+            guard !repository.isWorktree else { continue }
             let path = repository.url.resolvingSymlinksInPath().standardizedFileURL.path
             guard seenPaths.insert(path).inserted else { continue }
-            if repository.isWorktree {
-                worktrees.append(repository)
-                continue
-            }
             if let current = primaryByRepository[repository.usageKey] {
                 if preferred(repository, over: current) {
                     primaryByRepository[repository.usageKey] = repository
@@ -178,10 +170,7 @@ enum Discovery {
             }
         }
 
-        let primary = primaryByRepository.values.sorted {
-            $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
-        }
-        return primary + worktrees.sorted {
+        return primaryByRepository.values.sorted {
             $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
         }
     }
@@ -934,7 +923,6 @@ enum OwnerOrdering {
     @Published private(set) var githubOrganizations: [String] = []
     @Published private(set) var refreshing = false
     @Published private(set) var cloning = Set<String>()
-    @Published private(set) var removingWorktrees = Set<String>()
     private let root = URL(fileURLWithPath: NSHomeDirectory() + "/GitHub")
     private let remoteCatalog = GitHubRepositoryCatalog()
     private let cache = RepositoryCache()
@@ -943,7 +931,7 @@ enum OwnerOrdering {
 
     init() {
         if let snapshot = cache.load(root: root) {
-            repos = snapshot.repositories
+            repos = snapshot.repositories.filter { !$0.isWorktree }
             remoteRefreshedAt = snapshot.remoteRefreshedAt
             remoteOwners = snapshot.remoteOwners
             githubOrganizations = snapshot.githubOrganizations ?? []
@@ -1090,42 +1078,6 @@ enum OwnerOrdering {
             open(repo)
         } catch {
             self.error = "Couldn’t clone \(repo.fullName): \(error.localizedDescription)"
-        }
-    }
-
-    func removeWorktree(_ repo: Repository) async {
-        guard repo.isWorktree, let commonDirectory = repo.gitCommonDirectory else { return }
-        let key = repo.id
-        var next = removingWorktrees
-        guard next.insert(key).inserted else { return }
-        removingWorktrees = next
-        defer { removingWorktrees = removingWorktrees.subtracting([key]) }
-
-        let path = repo.url.standardizedFileURL.path
-        do {
-            let result = try await Task.detached { () -> (Int32, String) in
-                let process = Process()
-                let output = Pipe()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                process.arguments = ["--git-dir", commonDirectory.path, "worktree", "remove", path]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = output
-                process.standardInput = FileHandle.nullDevice
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                return (process.terminationStatus, String(decoding: data, as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines))
-            }.value
-            guard result.0 == 0 else {
-                error = result.1.isEmpty
-                    ? "Couldn’t remove \(repo.name). Git may be protecting uncommitted work."
-                    : "Couldn’t remove \(repo.name): \(result.1)"
-                return
-            }
-            await refresh(priorityOwners: owners)
-        } catch {
-            self.error = "Couldn’t remove \(repo.name): \(error.localizedDescription)"
         }
     }
 
@@ -1363,29 +1315,16 @@ struct RepositoryRow: View {
     let repo: Repository
     let pinned: Bool
     let cloning: Bool
-    let removing: Bool
     let togglePin: () -> Void
     let open: () -> Void
     let openBranch: (RecentBranch) -> Void
     let clone: () -> Void
-    let removeWorktree: () -> Void
     var dragKey: String? = nil
     @State private var hovered = false
-    @State private var confirmingWorktreeRemoval = false
 
     var body: some View {
         Group {
             if let dragKey { row.draggable(dragKey) } else { row }
-        }
-        .confirmationDialog(
-            "Remove worktree?",
-            isPresented: $confirmingWorktreeRemoval,
-            titleVisibility: .visible
-        ) {
-            Button("Remove Worktree", role: .destructive, action: removeWorktree)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Mobli will ask Git to remove this linked worktree. Git will refuse if it contains changes that would be lost.")
         }
     }
 
@@ -1394,16 +1333,11 @@ struct RepositoryRow: View {
             if repo.isLocal {
                 Button(action: open) {
                     HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(repo.displayName).font(.system(size: 15, weight: .medium)).lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                                .background(SecondaryClickRegion {
-                                    if let url = repo.githubURL { NSWorkspace.shared.open(url) }
-                                })
-                            if let detail = repo.worktreeDetail {
-                                Text(detail).font(.system(size: 11)).foregroundStyle(Palette.muted).lineLimit(1)
-                            }
-                        }
+                        Text(repo.displayName).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .background(SecondaryClickRegion {
+                                if let url = repo.githubURL { NSWorkspace.shared.open(url) }
+                            })
                         Spacer(minLength: 0)
                         if hovered { Image(systemName: "arrow.up.right").font(.system(size: 10)) }
                     }
@@ -1436,24 +1370,7 @@ struct RepositoryRow: View {
                 .help("Available on GitHub; not cloned locally")
             }
 
-            if repo.isWorktree {
-                Button {
-                    confirmingWorktreeRemoval = true
-                } label: {
-                    if removing {
-                        ProgressView().controlSize(.small).padding(8)
-                    } else {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.muted)
-                            .padding(10)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(removing)
-                .help("Remove this linked Git worktree")
-                .accessibilityLabel("Remove worktree \(repo.name)")
-            } else if repo.isLocal {
+            if repo.isLocal {
                 Button(action: togglePin) {
                     Image(systemName: pinned ? "pin.fill" : "pin")
                         .font(.system(size: 12))
@@ -1481,10 +1398,7 @@ struct RepositoryRow: View {
             }
         }
         .contextMenu {
-            if repo.isWorktree {
-                Button("Remove worktree", role: .destructive) { confirmingWorktreeRemoval = true }
-                    .disabled(removing)
-            } else if repo.isLocal {
+            if repo.isLocal {
                 Button(pinned ? "Unpin repository" : "Pin repository", action: togglePin)
             } else {
                 Button("Clone repository", action: clone).disabled(cloning)
@@ -2166,7 +2080,7 @@ struct LauncherView: View {
                                 } else {
                                     let ownerRepositories = library.repositories(for: owner)
                                     let repositories = repoUsage.ranked(ownerRepositories.filter {
-                                        $0.isWorktree || !repoUsage.isPinned($0) || repoUsage.isColumnPinned($0) || !$0.isLocal
+                                        !repoUsage.isPinned($0) || repoUsage.isColumnPinned($0) || !$0.isLocal
                                     })
                                     let profile = library.profiles[owner]
                                     OwnerHeader(
@@ -2191,7 +2105,6 @@ struct LauncherView: View {
                                                     repo: repo,
                                                     pinned: repoUsage.isPinned(repo),
                                                     cloning: library.cloning.contains(repo.usageKey),
-                                                    removing: library.removingWorktrees.contains(repo.id),
                                                     togglePin: { repoUsage.togglePin(repo) },
                                                     open: {
                                                         repoUsage.record(repo)
@@ -2202,7 +2115,6 @@ struct LauncherView: View {
                                                         library.openBranch(branch)
                                                     },
                                                     clone: { Task { await library.clone(repo) } },
-                                                    removeWorktree: { Task { await library.removeWorktree(repo) } },
                                                     dragKey: repoUsage.isColumnPinned(repo) ? repo.usageKey : nil
                                                 )
                                                 .dropDestination(for: String.self) { items, location in

@@ -46,18 +46,15 @@ import Foundation
             [duplicateCheckout, linkedWorktree, canonicalCheckout],
             root: dedupeRoot
         )
-        precondition(deduplicated.count == 2)
-        precondition(deduplicated.contains { $0.id == canonicalCheckout.id && !$0.isWorktree })
-        precondition(deduplicated.contains { $0.id == linkedWorktree.id && $0.isWorktree })
-        precondition(linkedWorktree.fullName == "org-a/shared")
-        precondition(linkedWorktree.worktreeDetail == "Worktree · shared-worktree")
+        precondition(linkedWorktree.isWorktree)
+        precondition(deduplicated.map(\.id) == [canonicalCheckout.id])
+        precondition(Discovery.deduplicatedLocal([linkedWorktree], root: dedupeRoot).isEmpty)
         let primaryLinkedCheckout = Repository(
             url: URL(fileURLWithPath: NSHomeDirectory() + "/GitHub/org-a/shared"),
             owner: "org-a", lastActivityAt: sameActivity, githubName: "shared",
             gitCommonDirectory: URL(fileURLWithPath: "/tmp/shared-git-data")
         )
         precondition(!primaryLinkedCheckout.isWorktree)
-        precondition(primaryLinkedCheckout.worktreeDetail == nil)
         let cachedPrimary = try JSONDecoder().decode(
             Repository.self, from: JSONEncoder().encode(primaryLinkedCheckout)
         )
@@ -66,8 +63,7 @@ import Foundation
         let primaryDeduplicated = Discovery.deduplicatedLocal(
             [duplicateCheckout, linkedWorktree, primaryLinkedCheckout], root: primaryRoot
         )
-        precondition(primaryDeduplicated.count == 2)
-        precondition(primaryDeduplicated.contains { $0.id == primaryLinkedCheckout.id })
+        precondition(primaryDeduplicated.map(\.id) == [primaryLinkedCheckout.id])
         precondition(
             RepositoryRanking.ranked([linkedWorktree, canonicalCheckout], usage: [:],
                                      pinned: [canonicalCheckout.usageKey]).first?.id == canonicalCheckout.id
