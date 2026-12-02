@@ -10,7 +10,7 @@ The repository list persists in `~/Library/Application Support/studio.repository
 
 Find searches local folders and the connected GitHub repository catalog by repository name or owner/name. Local repositories appear before cloud repositories, which show a cloud icon and their GitHub owner. Select a cloud result to open it on GitHub, or use its download button to clone it into `~/GitHub` and automatically open a Sweetiebot workspace after the download succeeds. Results update when the repository catalog refreshes or a clone finishes.
 
-Repository discovery also refreshes in the background when the app becomes active. It checks `.git` directories and worktree marker files and asks Git for the origin URL without reading repository contents or credential files.
+Linked topic worktrees appear in the repository's hover picker. Repository discovery also refreshes in the background when the app becomes active. It checks `.git` directories and worktree marker files and asks Git for the origin URL without reading repository contents or credential files.
 
 If a repository is renamed on GitHub, Mobli checks GitHub's canonical repository identity and renames its matching standalone clone from `~/GitHub/<owner>/<old-name>` to `~/GitHub/<owner>/<new-name>` on the next successful catalog refresh. It preserves the original HTTPS or SSH origin URL style and migrates repository pins and recent-use history. Custom folder names, symlinks, linked worktrees, owner transfers, and folders whose new name is already occupied are never moved automatically. Mobli reports blocked moves in its GitHub status; any already-open VS Code windows or external shortcuts may need to be reopened or updated after a successful move.
 
