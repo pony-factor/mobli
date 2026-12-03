@@ -9,8 +9,60 @@ struct CalendarDayEntry: Identifiable, Equatable {
     let detail: String
 }
 
+struct CalendarFeaturedDeadline: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let date: String
+    let due: Date?
+    let notes: String
+    let source: URL?
+    let prompt: String?
+
+    static func parse(_ documents: [String: Data]) throws -> [Self] {
+        guard let data = documents["deadlines.json"] else { return [] }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let deadlines = object["deadlines"] as? [[String: Any]] else {
+            throw CalendarSourceError.malformed("deadlines.json")
+        }
+        var result: [Self] = []
+        var seen = Set<String>()
+        for record in deadlines where record["featured"] as? Bool == true {
+            guard let id = record["id"] as? String, !id.isEmpty,
+                  let title = record["name"] as? String, !title.isEmpty,
+                  let date = record["date"] as? String, CalendarDayParsing.validDate(date) == date,
+                  seen.insert(id).inserted else { throw CalendarSourceError.malformed("deadlines.json") }
+            let due = (record["due_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+            if record["due_at"] != nil && due == nil { throw CalendarSourceError.malformed("deadlines.json") }
+            let url = (record["source"] as? String).flatMap(URL.init(string:))
+            let prompt = (record["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(Self(id: id, title: title, date: date, due: due,
+                               notes: record["notes"] as? String ?? "",
+                               source: url?.scheme == "https" && url?.host != nil ? url : nil,
+                               prompt: prompt?.isEmpty == false ? prompt : nil))
+        }
+        return result.sorted { ($0.date, $0.due ?? .distantFuture, $0.id) < ($1.date, $1.due ?? .distantFuture, $1.id) }
+    }
+
+    static func githubRepository(_ source: String) -> String? {
+        let parts = source.split(separator: "/", omittingEmptySubsequences: false)
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
+        guard parts.count == 2,
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix("-") &&
+                  $0.unicodeScalars.allSatisfy { allowed.contains($0) } }) else { return nil }
+        return source
+    }
+
+    func dateLabel(in zone: TimeZone) -> String {
+        guard let due else { return date }
+        let formatter = DateFormatter()
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
+        return formatter.string(from: due)
+    }
+}
+
 enum CalendarDayParsing {
-    static let filenames = ["birthdays.json", "flights.json", "events.json", "calendar.json"]
+    static let filenames = ["birthdays.json", "flights.json", "events.json", "calendar.json", "deadlines.json"]
 
     static func dayKey(_ date: Date, in zone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -67,6 +119,19 @@ enum CalendarDayParsing {
                           let d = birthday["day"] as? Int, m == month, d == day,
                           let name = string(birthday, "name") else { continue }
                     add("birthday:\(m):\(d):\(name)", "\(name)'s birthday", "Birthday · repeats annually")
+                }
+            }
+            if let deadlines = object["deadlines"] as? [[String: Any]] {
+                for (index, deadline) in deadlines.enumerated() {
+                    let due = string(deadline, "due_at").flatMap { ISO8601DateFormatter().date(from: $0) }
+                    let matches = due.map { dayKey($0, in: zone) == today } ?? dateMatches(deadline)
+                    guard matches, let title = string(deadline, "name") else { continue }
+                    let formatter = DateFormatter()
+                    formatter.timeZone = zone
+                    formatter.dateFormat = "HH:mm zzz"
+                    let detail = ["Deadline", due.map { formatter.string(from: $0) } ?? "",
+                                  string(deadline, "notes") ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                    add("deadline:\(string(deadline, "id") ?? "\(index):\(title)")", title, detail)
                 }
             }
             if let events = object["events"] as? [[String: Any]] {
@@ -391,7 +456,7 @@ struct CalendarReminderSettings: View {
             TextField("owner/repo or ~/path/to/calendar", text: $source)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { coordinator.checkNow() }
-            Text("Read-only JSON calendar. Uses birthdays.json, flights.json, events.json, or calendar.json. Private GitHub repositories require GitHub CLI sign-in; local folders work offline.")
+            Text("Read-only JSON calendar. Uses birthdays.json, flights.json, events.json, calendar.json, or deadlines.json. Private GitHub repositories require GitHub CLI sign-in; local folders work offline.")
                 .font(.system(size: 12)).foregroundStyle(Palette.muted)
             Text("Time zone (optional)")
                 .font(.system(size: 13, weight: .semibold))

@@ -50,6 +50,30 @@ import Foundation
         )
         precondition(interveningEntries.isEmpty)
 
+        let deadlines = Data(#"""
+        {"deadlines":[{"id":"incident","name":"Incident notification","date":"2026-12-13",
+                      "due_at":"2026-12-13T18:05:00Z","featured":true,"notes":"Notify",
+                      "source":"https://github.com/example/repo/issues/84","prompt":"Review checklist"},
+                      {"name":"Tax deadline","date":"2027-04-15"}]}
+        """#.utf8)
+        let featured = try CalendarFeaturedDeadline.parse(["deadlines.json": deadlines])
+        precondition(featured.count == 1 && featured[0].id == "incident")
+        precondition(featured[0].dateLabel(in: newYork).contains("13:05"))
+        precondition(featured[0].prompt == "Review checklist")
+        precondition(CalendarFeaturedDeadline.githubRepository("owner/calendar") == "owner/calendar")
+        precondition(CalendarFeaturedDeadline.githubRepository("~/calendar") == nil)
+        precondition(CalendarFeaturedDeadline.githubRepository("-R/calendar") == nil)
+        let incidentDay = ISO8601DateFormatter().date(from: "2026-12-13T12:00:00Z")!
+        let incidentEntries = try CalendarDayParsing.entries(documents: ["deadlines.json": deadlines], on: incidentDay, in: newYork)
+        precondition(incidentEntries.count == 1 && incidentEntries[0].detail.contains("13:05"))
+        let japan = TimeZone(identifier: "Asia/Tokyo")!
+        let followingDay = ISO8601DateFormatter().date(from: "2026-12-14T12:00:00Z")!
+        let japanEntries = try CalendarDayParsing.entries(documents: ["deadlines.json": deadlines], on: followingDay, in: japan)
+        precondition(japanEntries.count == 1)
+        let taxDay = ISO8601DateFormatter().date(from: "2027-04-15T12:00:00Z")!
+        let taxEntries = try CalendarDayParsing.entries(documents: ["deadlines.json": deadlines], on: taxDay, in: newYork)
+        precondition(taxEntries.count == 1 && taxEntries[0].title == "Tax deadline")
+
         let late = ISO8601DateFormatter().date(from: "2026-10-27T03:45:00Z")!
         precondition(CalendarDayParsing.dayKey(late, in: utc) == "2026-10-27")
         precondition(CalendarDayParsing.dayKey(late, in: newYork) == "2026-10-26")
