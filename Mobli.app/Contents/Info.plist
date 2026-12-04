@@ -21,11 +21,11 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LauncherSourceClean</key>
-	<string>false</string>
+	<string>true</string>
 	<key>LauncherSourceFingerprint</key>
 	<string>bbe6eb3f9826ac660b5562c8886de2ebfae81acc100d2d16d119065617016e29</string>
 	<key>LauncherSourceRevision</key>
-	<string>c7ae041f7bc31e98330713f7ae0aa449258d45ea</string>
+	<string>d077ed2dd82a87366a2d42e62f8955f0d85633ba</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
