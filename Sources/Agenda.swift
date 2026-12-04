@@ -70,13 +70,14 @@ enum AgendaEdits {
 }
 
 enum AgendaFailure: LocalizedError {
-    case connection, request, write, comment
+    case connection, request, write, comment, prompt
     var errorDescription: String? {
         switch self {
         case .connection: return "Connect GitHub Projects to give the launcher read access to your agenda."
         case .request: return "Couldn’t load this project. Check its owner, access, and your connection, then refresh."
         case .write: return "Couldn’t move this item. Enable project editing and check that you have write access to this project."
         case .comment: return "Couldn’t confirm your comment was posted. Check the discussion on GitHub before trying again."
+        case .prompt: return "Couldn’t confirm the hosted prompt was queued. Check GitHub Actions before trying again."
         }
     }
 }
@@ -106,6 +107,12 @@ actor GitHubAgenda {
         }.value
         guard result.1 == 0 else { throw failure }
         return result.0
+    }
+
+    func dispatchCalendarPrompt(repository: String, eventID: String) async throws {
+        guard !eventID.isEmpty else { throw AgendaFailure.prompt }
+        _ = try await run(["workflow", "run", "calendar-prompt.yml", "--repo", repository,
+                           "--ref", "main", "-f", "event_id=" + eventID], failure: .prompt)
     }
 
     func projects(owner: String) async throws -> [AgendaProject] {
@@ -316,6 +323,7 @@ struct AgendaView: View {
             if let editMessage = agenda.editMessage {
                 Text(editMessage).font(.system(size: 13)).foregroundStyle(Palette.muted)
             }
+            AgendaFeaturedCalendar(refreshID: refreshID)
             GeometryReader { geometry in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 14) {
@@ -452,5 +460,113 @@ struct AgendaCommentComposer: View {
             }
         }.padding(24).frame(width: 520)
             .interactiveDismissDisabled(agenda.saving)
+    }
+}
+
+
+private struct AgendaFeaturedCalendar: View {
+    let refreshID: Int
+    @AppStorage(CalendarReminderCoordinator.sourceKey) private var source = ""
+    @AppStorage(CalendarReminderCoordinator.zoneKey) private var zoneID = ""
+    @State private var deadlines: [CalendarFeaturedDeadline] = []
+    @State private var loading = false
+    @State private var running = false
+    @State private var message: String?
+    @State private var pending: CalendarFeaturedDeadline?
+    @State private var pendingRepository: String?
+    @State private var confirming = false
+    private let loader = CalendarDocumentLoader()
+    private let runner = GitHubAgenda()
+
+    private var repository: String? {
+        CalendarFeaturedDeadline.githubRepository(source.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    private var zone: TimeZone { TimeZone(identifier: zoneID) ?? .current }
+    private func workflowURL(_ repo: String) -> URL? {
+        URL(string: "https://github.com/\(repo)/actions/workflows/calendar-prompt.yml")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Featured calendar", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if loading || running { ProgressView().controlSize(.small) }
+                if let repository, let url = workflowURL(repository) {
+                    Link("Prompt runs", destination: url).font(.system(size: 12))
+                }
+            }
+            if let message { Text(message).font(.system(size: 12)).foregroundStyle(Palette.muted) }
+            if deadlines.isEmpty && !loading && message == nil {
+                Text("No featured deadlines.").font(.system(size: 12)).foregroundStyle(Palette.muted)
+            }
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(deadlines) { deadline in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(deadline.title).font(.system(size: 14, weight: .medium))
+                                .lineLimit(2)
+                            Text(deadline.dateLabel(in: zone)).font(.system(size: 13))
+                            if let due = deadline.due, due < Date() {
+                                Text("Past deadline").font(.system(size: 12)).foregroundStyle(.orange)
+                            }
+                            Text(deadline.notes).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(2)
+                            HStack {
+                                if let url = deadline.source { Link("Source", destination: url) }
+                                Spacer()
+                                if deadline.prompt != nil, let repository {
+                                    Button("Run prompt") {
+                                        pending = deadline
+                                        pendingRepository = repository
+                                        confirming = true
+                                    }.disabled(running || loading)
+                                }
+                            }.font(.system(size: 12))
+                        }
+                        .padding(12).frame(width: 340, alignment: .leading)
+                        .background(Palette.column).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        }
+        .task(id: "\(source)|\(refreshID)") {
+            let requested = source.trimmingCharacters(in: .whitespacesAndNewlines)
+            deadlines = []
+            message = nil
+            guard !requested.isEmpty else {
+                loading = false
+                message = "Choose a calendar repository or folder in Settings → Calendar reminders."
+                return
+            }
+            loading = true
+            do {
+                let documents = try await loader.load(source: requested)
+                let items = try CalendarFeaturedDeadline.parse(documents)
+                guard !Task.isCancelled else { return }
+                deadlines = items
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = "Calendar: \(error.localizedDescription)"
+            }
+            loading = false
+        }
+        .confirmationDialog("Run hosted calendar prompt?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Run on GitHub Actions") {
+                guard let pending, let target = pendingRepository, target == repository, !running else { return }
+                running = true
+                Task {
+                    defer { running = false }
+                    do {
+                        try await runner.dispatchCalendarPrompt(repository: target, eventID: pending.id)
+                        message = "Prompt dispatch accepted. Open Prompt runs to check status and download the result."
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This sends the selected calendar record to the configured model via GitHub Actions. It may incur API charges and stores the report as an Actions artifact.\n\n\(pending?.prompt ?? "")")
+        }
     }
 }
