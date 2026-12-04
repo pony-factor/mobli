@@ -1242,11 +1242,15 @@ struct SecondaryClickRegion: NSViewRepresentable {
 }
 
 struct RecentBranchMenu: ViewModifier {
+    private struct BranchList: Identifiable {
+        let id = UUID()
+        let branches: [RecentBranch]
+    }
+
     let repo: Repository
     let openBranch: (RecentBranch) -> Void
     @State private var hovering = false
-    @State private var presented = false
-    @State private var branches: [RecentBranch] = []
+    @State private var branchList: BranchList?
     @State private var hoveredBranch: String?
 
     func body(content: Content) -> some View {
@@ -1261,21 +1265,20 @@ struct RecentBranchMenu: ViewModifier {
                 let found = await Task.detached(priority: .utility) {
                     RecentBranches.recent(for: source, repositoryName: name)
                 }.value
-                guard !Task.isCancelled && hovering else { return }
-                branches = found
-                presented = !found.isEmpty
+                guard !Task.isCancelled, hovering, !found.isEmpty, branchList == nil else { return }
+                branchList = BranchList(branches: found)
             }
-            .popover(isPresented: $presented, arrowEdge: .trailing) {
+            .popover(item: $branchList, arrowEdge: .trailing) { list in
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Branches")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.muted)
                         .padding(.horizontal, 10)
                         .padding(.top, 8)
-                    ForEach(branches.indices, id: \.self) { index in
-                        let branch = branches[index]
+                    ForEach(list.branches.indices, id: \.self) { index in
+                        let branch = list.branches[index]
                         Button {
-                            presented = false
+                            branchList = nil
                             openBranch(branch)
                         } label: {
                             HStack(spacing: 8) {
@@ -1295,7 +1298,7 @@ struct RecentBranchMenu: ViewModifier {
                                     .foregroundStyle(Palette.muted)
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .frame(height: 30)
                             .background(hoveredBranch == branch.id ? Color.white.opacity(0.07) : Color.clear)
                             .contentShape(Rectangle())
                         }
@@ -1305,8 +1308,10 @@ struct RecentBranchMenu: ViewModifier {
                         .help("Open the existing \(branch.name) checkout")
                     }
                 }
-                .frame(minWidth: 250)
+                // Keep the hosting window's size stable when a row's hover state changes.
+                .frame(width: 270)
                 .padding(.bottom, 6)
+                .fixedSize()
             }
     }
 }
