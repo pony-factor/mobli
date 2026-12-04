@@ -1356,7 +1356,6 @@ struct RepositoryRow: View {
                 .accessibilityLabel(repo.displayName)
                 .onHover { hovered = $0 }
                 .modifier(RecentBranchMenu(repo: repo, openBranch: openBranch))
-                .help("Click to open main; hover to choose a recent branch")
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "cloud")
@@ -1482,7 +1481,6 @@ struct PinnedRepositoryItem: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Click to open main; hover to choose a recent branch")
             .modifier(RecentBranchMenu(repo: repo, openBranch: openBranch))
 
             Button(action: togglePin) {
