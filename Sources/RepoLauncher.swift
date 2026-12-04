@@ -1258,7 +1258,7 @@ struct RecentBranchMenu: ViewModifier {
             .onHover { hovering = $0 }
             .task(id: hovering) {
                 guard hovering else { return }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
                 guard !Task.isCancelled else { return }
                 let source = repo.url
                 let name = repo.repositoryName
