@@ -123,3 +123,19 @@ xcrun swiftc -parse-as-library "$check_dir/PinPlacement.swift" "$repo_dir/Source
 
 xcrun swiftc -parse-as-library "$check_dir/AgendaAPI.swift" "$repo_dir/tests/AgendaWriteChecks.swift" -o "$check_dir/agenda-api-checks" -framework AppKit
 "$check_dir/agenda-api-checks"
+
+# Guard the Studio Turbo Mode button and explicit Terminal authorization path.
+python3 - "$repo_dir/Sources/RepoLauncher.swift" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+assert 'Button(action: launchTurboMode)' in source
+assert '.accessibilityLabel("Turbo Mode")' in source
+launch = source.split('private func launchTurboMode() {', 1)[1].split('private func tab(', 1)[0]
+assert 'GitHub/windsorUwU/studio/macos/turbo-mode/turbo-mode.py' in launch
+assert 'isReadableFile(atPath: helper.path)' in launch
+assert '/usr/bin/sudo python3 ' in launch
+assert 'NSAppleScript' in launch and 'do script' in launch
+assert 'scriptError != nil' in launch
+print("Studio Turbo Mode launcher wiring checks passed")
+PY

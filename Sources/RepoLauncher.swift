@@ -1947,6 +1947,17 @@ struct LauncherView: View {
                     tab("Activity", selected: activity && !settings) { notifications = false; activity = true; streaming = false; settings = false; showingAgenda = false }
                     tab("Stream", selected: streaming && !settings) { notifications = false; activity = false; streaming = true; settings = false; showingAgenda = false }
                     tab("Notifications", selected: notifications && !settings) { notifications = true; activity = false; streaming = false; settings = false; showingAgenda = false }
+                    Button(action: launchTurboMode) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.accent)
+                            .padding(.bottom, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .focusEffectDisabled()
+                    .accessibilityLabel("Turbo Mode")
+                    .help("Run Studio Turbo Mode (VS Code before Brave)")
                     Button { settings = true } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: 14, weight: settings ? .semibold : .regular))
@@ -2602,6 +2613,29 @@ struct LauncherView: View {
             repoUsage.movePinned(source, relativeTo: target.usageKey, after: after)
         }
         return true
+    }
+
+    private func launchTurboMode() {
+        let helper = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("GitHub/windsorUwU/studio/macos/turbo-mode/turbo-mode.py")
+        guard FileManager.default.isReadableFile(atPath: helper.path) else {
+            library.error = "Studio Turbo Mode is missing. Update your ~/GitHub/windsorUwU/studio checkout first."
+            return
+        }
+        // Keep the administrator prompt and the running session in Terminal.
+        let quotedPath = "'" + helper.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let command = "/usr/bin/sudo python3 " + quotedPath
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        guard let script = NSAppleScript(source: "tell application \"Terminal\"\nactivate\ndo script \"\(escaped)\"\nend tell") else {
+            library.error = "Could not prepare Studio Turbo Mode."
+            return
+        }
+        var scriptError: NSDictionary?
+        script.executeAndReturnError(&scriptError)
+        if scriptError != nil {
+            library.error = "Could not open Terminal. Allow Mobli to control Terminal in System Settings, or run the Studio helper manually."
+        }
     }
 
     private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
