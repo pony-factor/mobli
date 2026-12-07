@@ -70,14 +70,30 @@ if [[ -f "$source_root/scripts/source-fingerprint.sh" ]]; then
     rm -f "$cache_root/ready-local-fingerprint"
   fi
   if [[ "$current" != "$installed" && "$current" != "$observed" ]]; then
+    local_source_changed=true
     if [[ -d "$ready" && "$(plist_value "$ready" LauncherSourceFingerprint)" == "$current" ]]; then exit 0; fi
-    /bin/zsh "$source_root/build-app.sh" "$work/new.app"
-    # Do not publish a build if files changed during compilation.
-    [[ "$current" == "$(/bin/zsh "$source_root/scripts/source-fingerprint.sh" "$source_root")" ]] || exit 0
-    rm -rf "$ready"
-    mv "$work/new.app" "$ready"
-    print -r -- "$current" > "$cache_root/ready-local-fingerprint"
-    exit 0
+    # A Git update may already have brought the universal tracked bundle into
+    # the checkout. Reuse it so an installed copy can follow Git without
+    # requiring Swift command-line tools.
+    local_candidate="$source_root/Mobli.app"
+    if [[ -d "$local_candidate" && "$(plist_value "$local_candidate" LauncherSourceFingerprint)" == "$current" && "$(plist_value "$local_candidate" CFBundleIdentifier)" == studio.repository-launcher ]] && /usr/bin/codesign --verify --deep --strict "$local_candidate"; then
+      rm -rf "$ready"
+      /usr/bin/ditto "$local_candidate" "$ready"
+      print -r -- "$current" > "$cache_root/ready-local-fingerprint"
+      exit 0
+    fi
+    # A source checkout is optional for published installs. If a local build
+    # is unavailable (for example, Swift is not installed), continue to the
+    # published-bundle check below instead of abandoning the update.
+    if /bin/zsh "$source_root/build-app.sh" "$work/new.app"; then
+      # Do not publish a build if files changed during compilation.
+      [[ "$current" == "$(/bin/zsh "$source_root/scripts/source-fingerprint.sh" "$source_root")" ]] || exit 0
+      rm -rf "$ready"
+      mv "$work/new.app" "$ready"
+      print -r -- "$current" > "$cache_root/ready-local-fingerprint"
+      exit 0
+    fi
+    rm -rf "$work/new.app"
   fi
 fi
 # Poll the published bundle at most every fifteen minutes, without pulling or
@@ -101,6 +117,16 @@ revision=$(plist_value "$candidate" LauncherSourceRevision)
 baseline=$(plist_value "$app_path" LauncherSourceRevision)
 fingerprint=$(plist_value "$candidate" LauncherSourceFingerprint)
 [[ -n "$fingerprint" && "$fingerprint" != "$installed" && -n "$baseline" && -n "$revision" ]] || exit 0
+# A failed local rebuild must not let a published build overwrite uncommitted
+# source changes. A clean Git update is safe only when the published bundle
+# was built from that exact source fingerprint.
+if [[ "${local_source_changed:-false}" == true ]]; then
+  [[ "${fingerprint}" == "${current:-}" ]] || exit 0
+  if [[ -d "$source_root/.git" || -f "$source_root/.git" ]]; then
+    /usr/bin/git -C "$source_root" diff --quiet HEAD -- Sources Assets AppIcon.icns build-app.sh scripts || exit 0
+    [[ -z "$(/usr/bin/git -C "$source_root" ls-files --others --exclude-standard -- Sources Assets scripts)" ]] || exit 0
+  fi
+fi
 # Locally modified builds take precedence until those changes are published.
 if [[ "$(plist_value "$app_path" LauncherSourceClean)" != true ]]; then
   # Once local edits have been committed, their commit becomes the baseline;

@@ -19,6 +19,7 @@ app="$fixture/Installed.app"
 ditto "$installed_app" "$app"
 touch "$fixture/cache/last-remote-check"
 run_update() { /bin/zsh "$repo_dir/scripts/auto-update.sh" "$1" "$app" "$fixture/source" "$fixture/cache"; }
+run_update_without_swift() { PATH="$fixture/bin:/usr/bin:/bin" /bin/zsh "$repo_dir/scripts/auto-update.sh" "$1" "$app" "$fixture/source" "$fixture/cache"; }
 fingerprint() { /usr/libexec/PlistBuddy -c 'Print :LauncherSourceFingerprint' "$1/Contents/Info.plist"; }
 original=$(fingerprint "$app")
 run_update prepare
@@ -31,6 +32,21 @@ updated=$(fingerprint "$fixture/cache/ready.app")
 [[ "$updated" != "$original" ]]
 run_update install
 [[ ! -d "$fixture/cache/ready.app" ]]
+[[ "$(fingerprint "$app")" == "$updated" ]]
+codesign --verify --deep --strict "$app"
+# A Git pull can update the tracked bundle before it reaches an installed copy.
+# Reuse that signed bundle even when the user has no Swift command-line tools.
+ditto "$installed_app" "$app"
+rm -f "$fixture/cache/installed-local-fingerprint" "$fixture/cache/ready-local-fingerprint"
+/bin/zsh "$fixture/source/build-app.sh" "$fixture/source/Mobli.app"
+mkdir -p "$fixture/bin"
+print '#!/bin/zsh
+exit 99' > "$fixture/bin/xcrun"
+chmod +x "$fixture/bin/xcrun"
+run_update_without_swift prepare
+[[ -d "$fixture/cache/ready.app" ]]
+[[ "$(fingerprint "$fixture/cache/ready.app")" == "$updated" ]]
+run_update install
 [[ "$(fingerprint "$app")" == "$updated" ]]
 codesign --verify --deep --strict "$app"
 # A build finishing after quit must be consumed on the next startup. Startup
