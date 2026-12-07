@@ -16,16 +16,15 @@ If a repository is renamed on GitHub, Mobli checks GitHub's canonical repository
 
 Activating Mobli from the Dock or app switcher brings its window onto your current macOS desktop (Space) rather than returning to the desktop where it was last active. Reopening also restores a minimized or hidden launcher window on the current desktop without raising every window.
 
-The compiled `Mobli.app` lives in this repository and supports both Apple Silicon and Intel Macs. Drag that app to the Dock once. GitHub Actions tests and rebuilds it after changes reach `main`, then commits the new app back to `main`. The launcher checks for published builds every fifteen minutes and local source changes every minute. Updates prepare in the background and install at the same app path when you quit; reopen normally to use the new version. Quitting never waits for a download or build still in progress. If preparation finishes after you quit, the next launch installs the queued update and relaunches automatically. Update operations are serialized across sessions. The launcher also checks every minute for an app replaced on disk and relaunches to load it. Failed checks keep the current app. Local source changes take precedence over published builds and require Swift command-line tools to rebuild. Update checks use a separate cache and do not pull, stage, or modify your checkout. Update logs are saved under `~/Library/Application Support/studio.repository-launcher/updates`.
+The compiled `Mobli.app` lives in this repository and supports both Apple Silicon and Intel Macs. Git updates replace that tracked bundle, so the Dock sees the new app when it points at the repository copy. For a stable user-facing path that follows those same Git updates, run `zsh scripts/install-app.sh` before adding `~/Applications/Mobli.app` to the Dock. GitHub Actions tests and rebuilds the bundle after changes reach `main`, then commits the new app back to `main`. The launcher checks for published builds every fifteen minutes and local source changes every minute. Updates prepare in the background and install at the same app path when you quit; reopen normally to use the new version. A user install can also reuse a newer tracked bundle already present in the checkout, so local Git updates do not require Swift command-line tools. Quitting never waits for a download or build still in progress. If preparation finishes after you quit, the next launch installs the queued update and relaunches automatically. Update operations are serialized across sessions. The launcher also checks every minute for an app replaced on disk and relaunches to load it. Failed checks keep the current app. Local source changes take precedence over published builds. Update checks use a separate cache and do not pull, stage, or modify your checkout. Update logs are saved under `~/Library/Application Support/studio.repository-launcher/updates`.
 
-For an optional stable link in your Applications folder, run this from the repository root before adding that link to the Dock:
+The install helper creates that stable link and preserves an existing app as a timestamped backup. Pass another destination when needed, such as `/Applications/Mobli.app`:
 
 ```sh
-mkdir -p "$HOME/Applications"
-ln -s "$PWD/Mobli.app" "$HOME/Applications/Mobli.app"
+zsh scripts/install-app.sh
 ```
 
-If that Applications path already contains an installed copy, move it aside first. Keep the clone at the same path so the link remains valid.
+Keep the clone at the same path so the link remains valid.
 
 To rebuild immediately after local source edits, quit the app and run `zsh build-app.sh`. This replaces the repository app with a build for your Mac's architecture; an optional first argument selects a different destination. Building locally requires Swift command-line tools. Running the app requires macOS 14 or later and Visual Studio Code in `/Applications` or `~/Applications`.
 

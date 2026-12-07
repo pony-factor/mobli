@@ -2,6 +2,7 @@
 set -eu
 repo_dir=${0:A:h:h}
 node "$repo_dir/tests/WorkspaceChecks.js"
+/bin/zsh "$repo_dir/tests/InstallChecks.sh"
 check_dir=$(mktemp -d /tmp/mobli-checks.XXXXXX)
 trap 'rm -f "$check_dir/CalendarModel.swift" "$check_dir/calendar-day-checks" "$check_dir/AgendaAPI.swift" "$check_dir/agenda-api-checks" "$check_dir/PinPlacement.swift" "$check_dir/pin-placement-checks" "$check_dir/Activity.swift" "$check_dir/activity-checks" "$check_dir/StreamModel.swift" "$check_dir/stream-checks" "$check_dir/Owner.swift" "$check_dir/Inbox.swift" "$check_dir/checks" "$check_dir/Discovery.swift" "$check_dir/discovery-checks" "$check_dir/OwnerOrder.swift" "$check_dir/owner-order-checks" "$check_dir/Agenda.swift" "$check_dir/agenda-checks" "$check_dir/recent-branch-checks"; rmdir "$check_dir"' EXIT
 # Run the platform-neutral recent-branch discovery regression tests.
