@@ -367,7 +367,7 @@ actor CalendarDocumentLoader {
         let dayAtStart = loadedDay
         let zoneAtStart = zoneID
         Task {
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 sourceAtStart == self.source && dayAtStart == self.loadedDay && zoneAtStart == self.zoneID
             }
             defer {
