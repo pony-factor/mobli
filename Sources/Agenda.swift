@@ -323,7 +323,7 @@ struct AgendaView: View {
             if let editMessage = agenda.editMessage {
                 Text(editMessage).font(.system(size: 13)).foregroundStyle(Palette.muted)
             }
-            AgendaFeaturedCalendar(refreshID: refreshID)
+            AgendaCalendar(refreshID: refreshID)
             GeometryReader { geometry in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 14) {
@@ -464,92 +464,87 @@ struct AgendaCommentComposer: View {
 }
 
 
-private struct AgendaFeaturedCalendar: View {
+private enum AgendaCalendarRange: String, CaseIterable {
+    case today = "Today"
+    case upcoming = "Next 30 days"
+    case featured = "Featured"
+}
+
+private struct AgendaCalendar: View {
     let refreshID: Int
     @AppStorage(CalendarReminderCoordinator.sourceKey) private var source = ""
     @AppStorage(CalendarReminderCoordinator.zoneKey) private var zoneID = ""
+    @State private var range: AgendaCalendarRange = .upcoming
+    @State private var documents: [String: Data] = [:]
+    @State private var documentRevision = 0
+    @State private var days: [CalendarAgendaDay] = []
     @State private var deadlines: [CalendarFeaturedDeadline] = []
+    @State private var lastRefreshID: Int?
     @State private var loading = false
     @State private var running = false
-    @State private var message: String?
+    @State private var loadMessage: String?
+    @State private var agendaError: String?
+    @State private var featuredError: String?
+    @State private var actionMessage: String?
     @State private var pending: CalendarFeaturedDeadline?
     @State private var pendingRepository: String?
     @State private var confirming = false
-    private let loader = CalendarDocumentLoader()
+    private let loader = CalendarDocumentLoader.shared
     private let runner = GitHubAgenda()
 
-    private var repository: String? {
-        CalendarFeaturedDeadline.githubRepository(source.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
+    private var requestedSource: String { source.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var repository: String? { CalendarFeaturedDeadline.githubRepository(requestedSource) }
     private var zone: TimeZone { TimeZone(identifier: zoneID) ?? .current }
     private func workflowURL(_ repo: String) -> URL? {
         URL(string: "https://github.com/\(repo)/actions/workflows/calendar-prompt.yml")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Featured calendar", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                if loading || running { ProgressView().controlSize(.small) }
-                if let repository, let url = workflowURL(repository) {
-                    Link("Prompt runs", destination: url).font(.system(size: 12))
-                }
-            }
-            if let message { Text(message).font(.system(size: 12)).foregroundStyle(Palette.muted) }
-            if deadlines.isEmpty && !loading && message == nil {
-                Text("No featured deadlines.").font(.system(size: 12)).foregroundStyle(Palette.muted)
-            }
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(deadlines) { deadline in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(deadline.title).font(.system(size: 14, weight: .medium))
-                                .lineLimit(2)
-                            Text(deadline.dateLabel(in: zone)).font(.system(size: 13))
-                            if let due = deadline.due, due < Date() {
-                                Text("Past deadline").font(.system(size: 12)).foregroundStyle(.orange)
-                            }
-                            Text(deadline.notes).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(2)
-                            HStack {
-                                if let url = deadline.source { Link("Source", destination: url) }
-                                Spacer()
-                                if deadline.prompt != nil, let repository {
-                                    Button("Run prompt") {
-                                        pending = deadline
-                                        pendingRepository = repository
-                                        confirming = true
-                                    }.disabled(running || loading)
-                                }
-                            }.font(.system(size: 12))
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let today = CalendarDayParsing.dayKey(context.date, in: zone)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Calendar", systemImage: "calendar.badge.clock").font(.system(size: 15, weight: .semibold))
+                    Picker("Calendar range", selection: $range) {
+                        ForEach(AgendaCalendarRange.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
                         }
-                        .padding(12).frame(width: 340, alignment: .leading)
-                        .background(Palette.column).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                    Spacer()
+                    if loading || running { ProgressView().controlSize(.small) }
+                    if range == .featured, let repository, let url = workflowURL(repository) {
+                        Link("Prompt runs", destination: url).font(.system(size: 12))
+                    }
+                }
+                if let loadMessage { Text(loadMessage).font(.system(size: 12)).foregroundStyle(Palette.muted) }
+                if range == .featured, let actionMessage {
+                    Text(actionMessage).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                }
+                if let agendaError { Text(agendaError).font(.system(size: 12)).foregroundStyle(Palette.muted) }
+                if loadMessage == nil && agendaError == nil {
+                    if range == .featured {
+                        if let featuredError { Text(featuredError).font(.system(size: 12)).foregroundStyle(Palette.muted) }
+                        else if deadlines.isEmpty && !loading {
+                            Text("No featured deadlines.").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        } else {
+                            featuredCards
+                        }
+                    } else {
+                        let visibleDays = range == .today ? days.filter { $0.id == today } : days
+                        if visibleDays.isEmpty && !loading {
+                            Text(range == .today ? "Nothing scheduled for today." : "Nothing scheduled in the next 30 days.")
+                                .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        } else {
+                            dayCards(visibleDays)
+                        }
                     }
                 }
             }
-        }
-        .task(id: "\(source)|\(refreshID)") {
-            let requested = source.trimmingCharacters(in: .whitespacesAndNewlines)
-            deadlines = []
-            message = nil
-            guard !requested.isEmpty else {
-                loading = false
-                message = "Choose a calendar repository or folder in Settings → Calendar reminders."
-                return
+            .task(id: "\(documentRevision)|\(zoneID)|\(zone.identifier)|\(today)") {
+                updateDays(on: context.date)
             }
-            loading = true
-            do {
-                let documents = try await loader.load(source: requested)
-                let items = try CalendarFeaturedDeadline.parse(documents)
-                guard !Task.isCancelled else { return }
-                deadlines = items
-            } catch {
-                guard !Task.isCancelled else { return }
-                message = "Calendar: \(error.localizedDescription)"
-            }
-            loading = false
         }
+        .task(id: "\(requestedSource)|\(refreshID)") { await loadCalendar() }
         .confirmationDialog("Run hosted calendar prompt?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Run on GitHub Actions") {
                 guard let pending, let target = pendingRepository, target == repository, !running else { return }
@@ -558,15 +553,121 @@ private struct AgendaFeaturedCalendar: View {
                     defer { running = false }
                     do {
                         try await runner.dispatchCalendarPrompt(repository: target, eventID: pending.id)
-                        message = "Prompt dispatch accepted. Open Prompt runs to check status and download the result."
+                        actionMessage = "Prompt dispatch accepted. Open Prompt runs to check status and download the result."
                     } catch {
-                        message = error.localizedDescription
+                        actionMessage = error.localizedDescription
                     }
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This sends the selected calendar record to the configured model via GitHub Actions. It may incur API charges and stores the report as an Actions artifact.\n\n\(pending?.prompt ?? "")")
+        }
+    }
+
+    private func loadCalendar() async {
+        let requested = requestedSource
+        let force = lastRefreshID.map { $0 != refreshID } ?? false
+        lastRefreshID = refreshID
+        documents = [:]
+        days = []
+        deadlines = []
+        loadMessage = nil
+        agendaError = nil
+        featuredError = nil
+        guard !requested.isEmpty else {
+            loading = false
+            loadMessage = "Choose a calendar repository or folder in Settings → Calendar reminders."
+            return
+        }
+        loading = true
+        defer { if !Task.isCancelled { loading = false } }
+        do {
+            let files = try await loader.load(source: requested, force: force)
+            guard !Task.isCancelled else { return }
+            documents = files
+            updateDays(on: Date())
+            documentRevision += 1
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadMessage = "Calendar: \(error.localizedDescription)"
+        }
+    }
+
+    private func updateDays(on date: Date) {
+        days = []
+        deadlines = []
+        agendaError = nil
+        featuredError = nil
+        guard !documents.isEmpty else { return }
+        guard zoneID.isEmpty || TimeZone(identifier: zoneID) != nil else {
+            agendaError = "Unknown time zone. Change it in Settings → Calendar reminders."
+            return
+        }
+        do {
+            days = try CalendarDayParsing.upcoming(documents: documents, from: date, in: zone)
+        } catch {
+            agendaError = "Calendar: \(error.localizedDescription)"
+            return
+        }
+        do {
+            deadlines = try CalendarFeaturedDeadline.parse(documents)
+        } catch {
+            featuredError = "Featured deadlines: \(error.localizedDescription)"
+        }
+    }
+
+    private func dayCards(_ visibleDays: [CalendarAgendaDay]) -> some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(visibleDays) { day in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(day.id).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                        ScrollView(.vertical) {
+                            VStack(alignment: .leading, spacing: 9) {
+                                ForEach(day.entries) { item in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.title).font(.system(size: 14, weight: .medium))
+                                        Text(item.detail).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }.frame(maxHeight: 115)
+                    }
+                    .padding(12).frame(width: 290, alignment: .leading)
+                    .background(Palette.column).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+
+    private var featuredCards: some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(deadlines) { deadline in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(deadline.title).font(.system(size: 14, weight: .medium)).lineLimit(2)
+                        Text(deadline.dateLabel(in: zone)).font(.system(size: 13))
+                        if let due = deadline.due, due < Date() {
+                            Text("Past deadline").font(.system(size: 12)).foregroundStyle(.orange)
+                        }
+                        Text(deadline.notes).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(2)
+                        HStack {
+                            if let url = deadline.source { Link("Source", destination: url) }
+                            Spacer()
+                            if deadline.prompt != nil, let repository {
+                                Button("Run prompt") {
+                                    pending = deadline
+                                    pendingRepository = repository
+                                    confirming = true
+                                }.disabled(running || loading)
+                            }
+                        }.font(.system(size: 12))
+                    }
+                    .padding(12).frame(width: 340, alignment: .leading)
+                    .background(Palette.column).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
     }
 }

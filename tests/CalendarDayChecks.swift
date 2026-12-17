@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct CalendarDayChecks {
-    static func main() throws {
+    static func main() async throws {
         let newYork = TimeZone(identifier: "America/New_York")!
         let utc = TimeZone(secondsFromGMT: 0)!
         let instant = ISO8601DateFormatter().date(from: "2026-10-26T15:00:00Z")!
@@ -95,6 +95,58 @@ import Foundation
         let nextYear = key.replacingOccurrences(of: "2026-10-26", with: "2027-10-26")
         precondition(CalendarReminderPolicy.eligible(key: nextYear, now: morning,
                                                      done: [key: morning.timeIntervalSince1970], snoozed: [:]))
-        print("Calendar parsing, recurrence, time-zone cutoff, and reminder-policy checks passed")
+        let rangeStart = ISO8601DateFormatter().date(from: "2027-03-13T22:00:00Z")!
+        let sampleDocuments: [String: Data] = [
+            "birthdays.json": Data(#"{"birthdays":[{"name":"Example person","month":3,"day":14}]}"#.utf8),
+            "flights.json": Data(#"{"trips":[{"flights":[{"date":"2027-03-15","origin":{"airport_code":"SEA"},"destination":{"airport_code":"SFO"}}]}]}"#.utf8),
+            "events.json": Data(#"""
+            {"events":[{"title":"Example event","start_date":"2027-03-13","end_date":"2027-03-14"},
+                       {"title":"Last day","date":"2027-04-11"},
+                       {"title":"Out of range","date":"2027-04-12"}]}
+            """#.utf8),
+            "deadlines.json": Data(#"""
+            {"deadlines":[{"name":"Regular deadline","date":"2027-03-14","due_at":"2027-03-14T01:00:00Z"},
+                          {"id":"notice","featured":true,"name":"Example notice","date":"2027-03-16"}]}
+            """#.utf8),
+        ]
+        let upcoming = try CalendarDayParsing.upcoming(documents: sampleDocuments, from: rangeStart, in: newYork)
+        precondition(upcoming.map(\.id) == ["2027-03-13", "2027-03-14", "2027-03-15", "2027-03-16", "2027-04-11"])
+        let sameDay = try CalendarDayParsing.entries(documents: sampleDocuments, on: rangeStart, in: newYork)
+        precondition(upcoming[0].entries == sameDay)
+        precondition(upcoming[0].entries.contains { $0.title == "Regular deadline" })
+        precondition(upcoming[1].entries.count == 2)
+        precondition(upcoming[2].entries.first?.title == "Flight SEA → SFO")
+        let featuredNotices = try CalendarFeaturedDeadline.parse(sampleDocuments)
+        precondition(featuredNotices.map(\.id) == ["notice"])
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let other = folder.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let loader = CalendarDocumentLoader()
+        let filename = "events.json"
+        let first = Data(#"{"events":[{"title":"First","date":"2027-03-13"}]}"#.utf8)
+        let replacement = Data(#"{"events":[{"title":"Replacement","date":"2027-03-13"}]}"#.utf8)
+        try first.write(to: folder.appendingPathComponent(filename))
+        try replacement.write(to: other.appendingPathComponent(filename))
+        async let readOne = loader.load(source: folder.path)
+        async let readTwo = loader.load(source: folder.path)
+        let paired = try await (readOne, readTwo)
+        precondition(paired.0[filename] == first && paired.1[filename] == first)
+        try replacement.write(to: folder.appendingPathComponent(filename))
+        let cached = try await loader.load(source: folder.path)
+        precondition(cached[filename] == first)
+        let refreshed = try await loader.load(source: folder.path, force: true)
+        precondition(refreshed[filename] == replacement)
+        let isolated = try await loader.load(source: other.path)
+        precondition(isolated[filename] == replacement)
+        do {
+            _ = try await loader.load(source: folder.appendingPathComponent("missing").path)
+            preconditionFailure("An unreadable source must not return another folder's data")
+        } catch CalendarSourceError.noFiles {
+            // A missing local source never falls back to GitHub or cached data.
+        }
+
+        print("Calendar day/Agenda parity, recurrence, local cache, and reminder-policy checks passed")
     }
 }

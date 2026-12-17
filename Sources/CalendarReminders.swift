@@ -9,6 +9,11 @@ struct CalendarDayEntry: Identifiable, Equatable {
     let detail: String
 }
 
+struct CalendarAgendaDay: Identifiable, Equatable {
+    let id: String
+    let entries: [CalendarDayEntry]
+}
+
 struct CalendarFeaturedDeadline: Identifiable, Equatable {
     let id: String
     let title: String
@@ -83,7 +88,35 @@ enum CalendarDayParsing {
         return date
     }
 
+    private static func decode(_ documents: [String: Data]) throws -> [String: [String: Any]] {
+        var objects: [String: [String: Any]] = [:]
+        for filename in filenames {
+            guard let data = documents[filename] else { continue }
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw CalendarSourceError.malformed(filename)
+            }
+            objects[filename] = object
+        }
+        return objects
+    }
+
     static func entries(documents: [String: Data], on date: Date, in zone: TimeZone) throws -> [CalendarDayEntry] {
+        entries(objects: try decode(documents), on: date, in: zone)
+    }
+
+    static func upcoming(documents: [String: Data], from date: Date, in zone: TimeZone) throws -> [CalendarAgendaDay] {
+        let objects = try decode(documents)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let start = calendar.startOfDay(for: date)
+        return (0..<30).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+            let items = entries(objects: objects, on: day, in: zone)
+            return items.isEmpty ? nil : CalendarAgendaDay(id: dayKey(day, in: zone), entries: items)
+        }
+    }
+
+    private static func entries(objects: [String: [String: Any]], on date: Date, in zone: TimeZone) -> [CalendarDayEntry] {
         let today = dayKey(date, in: zone)
         let parts = today.split(separator: "-").compactMap { Int($0) }
         let month = parts[1], day = parts[2]
@@ -109,10 +142,7 @@ enum CalendarDayParsing {
             return start <= today && today <= end
         }
         for filename in filenames {
-            guard let data = documents[filename] else { continue }
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw CalendarSourceError.malformed(filename)
-            }
+            guard let object = objects[filename] else { continue }
             if let birthdays = object["birthdays"] as? [[String: Any]] {
                 for birthday in birthdays {
                     guard let m = birthday["month"] as? Int,
@@ -196,7 +226,25 @@ enum CalendarSourceError: LocalizedError {
 }
 
 actor CalendarDocumentLoader {
-    func load(source: String) async throws -> [String: Data] {
+    static let shared = CalendarDocumentLoader()
+
+    private var cached: (source: String, loadedAt: Date, documents: [String: Data])?
+    private var pending: [String: Task<[String: Data], Error>] = [:]
+
+    func load(source: String, force: Bool = false) async throws -> [String: Data] {
+        if let request = pending[source] { return try await request.value }
+        if !force, let cached, cached.source == source, Date().timeIntervalSince(cached.loadedAt) < 600 {
+            return cached.documents
+        }
+        let request = Task { try await Self.read(source: source) }
+        pending[source] = request
+        defer { pending[source] = nil }
+        let documents = try await request.value
+        cached = (source, Date(), documents)
+        return documents
+    }
+
+    private static func read(source: String) async throws -> [String: Data] {
         var documents: [String: Data] = [:]
         if source.hasPrefix("/") || source.hasPrefix("~/") {
             let folder = source.hasPrefix("~/") ? NSHomeDirectory() + String(source.dropFirst()) : source
@@ -207,13 +255,12 @@ actor CalendarDocumentLoader {
                 }
             }
         } else {
-            let names = source.split(separator: "/", omittingEmptySubsequences: false)
-            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
-            guard names.count == 2, names.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy { allowed.contains($0) } }),
-                  !names.contains("..") else { throw CalendarSourceError.invalidSource }
+            guard let repository = CalendarFeaturedDeadline.githubRepository(source) else {
+                throw CalendarSourceError.invalidSource
+            }
             guard let executable = GitHubInbox.executable else { throw CalendarSourceError.missingCLI }
             for filename in CalendarDayParsing.filenames {
-                let endpoint = "repos/\(names[0])/\(names[1])/contents/\(filename)"
+                let endpoint = "repos/\(repository)/contents/\(filename)"
                 let result = try await Task.detached(priority: .utility) { () throws -> (Data, Int32) in
                     let process = Process()
                     let pipe = Pipe()
@@ -250,7 +297,7 @@ actor CalendarDocumentLoader {
     @Published private(set) var checkedAt: Date?
     @Published private(set) var loading = false
 
-    private let loader = CalendarDocumentLoader()
+    private let loader = CalendarDocumentLoader.shared
     private var timer: Timer?
     private var documents: [String: Data] = [:]
     private var entries: [CalendarDayEntry] = []
@@ -318,14 +365,19 @@ actor CalendarDocumentLoader {
         loading = true
         let sourceAtStart = source
         let dayAtStart = loadedDay
+        let zoneAtStart = zoneID
         Task {
+            @MainActor func isCurrent() -> Bool {
+                sourceAtStart == self.source && dayAtStart == self.loadedDay && zoneAtStart == self.zoneID
+            }
+            defer {
+                loading = false
+                if isCurrent() { displayNext() }
+                else { check(force: true) }
+            }
             do {
-                let result = try await loader.load(source: sourceAtStart)
-                guard sourceAtStart == self.source && dayAtStart == self.loadedDay else {
-                    loading = false
-                    check(force: true)
-                    return
-                }
+                let result = try await loader.load(source: sourceAtStart, force: force)
+                guard isCurrent() else { return }
                 let items = try CalendarDayParsing.entries(documents: result, on: Date(), in: zone)
                 documents = result
                 entries = items
@@ -336,11 +388,10 @@ actor CalendarDocumentLoader {
                 checkedAt = Date()
                 message = items.isEmpty ? "No events scheduled for today." : "\(items.count) event(s) scheduled for today."
             } catch {
+                guard isCurrent() else { return }
                 message = "Calendar check failed: \(error.localizedDescription)"
                 checkedAt = Date()
             }
-            loading = false
-            displayNext()
         }
     }
 
@@ -456,7 +507,7 @@ struct CalendarReminderSettings: View {
             TextField("owner/repo or ~/path/to/calendar", text: $source)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { coordinator.checkNow() }
-            Text("Read-only JSON calendar. Uses birthdays.json, flights.json, events.json, calendar.json, or deadlines.json. Private GitHub repositories require GitHub CLI sign-in; local folders work offline.")
+            Text("Agenda and reminders use the same read-only calendar. Private GitHub repositories require GitHub CLI sign-in; local folders work offline.")
                 .font(.system(size: 12)).foregroundStyle(Palette.muted)
             Text("Time zone (optional)")
                 .font(.system(size: 13, weight: .semibold))
